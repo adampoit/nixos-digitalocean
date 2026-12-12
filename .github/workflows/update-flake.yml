@@ -20,7 +20,7 @@ jobs:
           private-key: ${{ secrets.NOT_ADAM_APP_PRIVATE_KEY }}
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           token: ${{ steps.not-adam.outputs.token }}
 
