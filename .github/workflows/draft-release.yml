@@ -1,17 +1,24 @@
-name: Draft GitHub Release
+name: Release
 
 on:
+  schedule:
+    - cron: '23 14 1 * *'
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v20260511). Defaults to today."
+        description: 'Release tag (e.g. v20260511). Defaults to today.'
         type: string
         required: false
       to:
-        description: "Target ref (default: HEAD)"
+        description: 'Target ref (default: HEAD)'
         type: string
         required: false
         default: HEAD
+      draft:
+        description: 'Leave the release as a draft instead of publishing it'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
@@ -24,6 +31,8 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       target: ${{ steps.resolve.outputs.target }}
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      previous_tag: ${{ steps.resolve.outputs.previous_tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,25 +41,48 @@ jobs:
 
       - name: Resolve release
         id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          # Scheduled runs have no inputs
+          INPUT_TO: ${{ inputs.to || 'HEAD' }}
         run: |
-          tag="${{ inputs.tag }}"
-          if [ -z "$tag" ]; then
-            tag="v$(date +%Y%m%d)"
+          tag="${INPUT_TAG:-v$(date -u +%Y%m%d)}"
+          target="$(git rev-parse --verify "${INPUT_TO}^{commit}")"
+
+          previous="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName')"
+
+          should_release=true
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            if [ -n "$previous" ] && git diff --quiet "$previous" "$target" -- flake.lock flake.nix modules; then
+              echo "No image changes since $previous; skipping release." | tee -a "$GITHUB_STEP_SUMMARY"
+              should_release=false
+            fi
           fi
-          target="$(git rev-parse ${{ inputs.to }})"
+
+          if [ "$should_release" = "true" ] && git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag already exists"
+            exit 1
+          fi
+
           {
             printf 'tag=%s\n' "$tag"
             printf 'target=%s\n' "$target"
+            printf 'should_release=%s\n' "$should_release"
+            printf 'previous_tag=%s\n' "$previous"
           } >> "$GITHUB_OUTPUT"
 
   build:
     needs: resolve
+    if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.target }}
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
@@ -79,6 +111,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.target }}
 
       - name: Download image artifact
         uses: actions/download-artifact@v4
@@ -166,7 +200,7 @@ jobs:
           DROPLET_NAME="nixos-test-${RELEASE_TAG}"
           doctl compute droplet create "$DROPLET_NAME" \
             --region sfo3 \
-            --size s-1vcpu-1gb \
+            --size s-1vcpu-1gb-amd \
             --image "$IMAGE_ID" \
             --ssh-keys "$SSH_KEY_ID" \
             --wait \
@@ -210,7 +244,10 @@ jobs:
                 echo "=== SSH Status ==="
                 systemctl is-active sshd.service
                 echo "=== DO Agent Status ==="
-                systemctl is-active do-agent.service || true
+                timeout 60 sh -c "until systemctl is-active do-agent.service; do sleep 2; done" || {
+                  journalctl -u do-agent.service --no-pager -n 50
+                  exit 1
+                }
                 echo "=== Disk Usage ==="
                 df -h /
                 echo "=== Nix Store ==="
@@ -260,16 +297,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.resolve.outputs.target }}
           fetch-depth: 0
 
-      - name: Find previous tag
+      - name: Find previous release
         id: prev_tag
+        env:
+          PREV_TAG: ${{ needs.resolve.outputs.previous_tag }}
         run: |
-          # Find the newest existing release tag older than the tag being drafted.
-          # The draft tag does not exist yet, so do not search relative to it in `git tag` output.
-          PREV_TAG=$(git tag --list 'v*' --sort=-v:refname | awk -v current="${RELEASE_TAG}" '$0 < current { print; exit }')
           if [ -z "$PREV_TAG" ]; then
-            echo "No previous tag found. Skipping upgrade test."
+            echo "No previous release found. Skipping upgrade test."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "Previous tag: $PREV_TAG"
@@ -339,7 +376,7 @@ jobs:
           DROPLET_NAME="nixos-upgrade-test-${RELEASE_TAG}"
           doctl compute droplet create "$DROPLET_NAME" \
             --region sfo3 \
-            --size s-1vcpu-1gb \
+            --size s-1vcpu-1gb-amd \
             --image "$IMAGE_ID" \
             --ssh-keys "$SSH_KEY_ID" \
             --wait \
@@ -458,7 +495,10 @@ jobs:
                 echo "=== SSH Status ==="
                 systemctl is-active sshd.service
                 echo "=== DO Agent Status ==="
-                systemctl is-active do-agent.service || true
+                timeout 60 sh -c "until systemctl is-active do-agent.service; do sleep 2; done" || {
+                  journalctl -u do-agent.service --no-pager -n 50
+                  exit 1
+                }
                 echo "=== Disk Usage ==="
                 df -h /
                 echo "=== Nix Store ==="
@@ -501,20 +541,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install OpenCode
-        run: npm install -g opencode-ai
-
-      - name: Generate release notes
-        env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: npm run changelog -- --to "$TARGET_REF"
+          ref: ${{ needs.resolve.outputs.target }}
 
       - name: Download image artifact
         uses: actions/download-artifact@v4
@@ -529,12 +556,36 @@ jobs:
           mv "$ARTIFACT" "nixos-digitalocean-base-${RELEASE_TAG}.qcow2.gz"
           sha256sum "nixos-digitalocean-base-${RELEASE_TAG}.qcow2.gz" > "nixos-digitalocean-base-${RELEASE_TAG}.sha256"
 
-      - name: Create draft GitHub release
+      - name: Create GitHub release
+        env:
+          DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
         run: |
           gh release create "$RELEASE_TAG" \
-            --draft \
+            --draft="$DRAFT" \
             --target "$TARGET_REF" \
             --title "$RELEASE_TAG" \
-            --notes-file UPCOMING_CHANGELOG.md \
+            --generate-notes \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.qcow2.gz \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.sha256
+
+  notify-failure:
+    needs: [resolve, build, test-fresh-boot, test-upgrade, release]
+    if: (failure() || cancelled()) && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Report failed release
+        run: |
+          title="Scheduled release failed"
+          body="The scheduled release did not complete: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          issue="$(gh issue list --state open --limit 200 --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

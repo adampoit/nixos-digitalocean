@@ -37,7 +37,7 @@ IMAGE_ID=$(doctl compute image list-user --output json | \
 
 doctl compute droplet create my-nixos-droplet \
   --region sfo3 \
-  --size s-1vcpu-1gb \
+  --size s-1vcpu-1gb-amd \
   --image "$IMAGE_ID" \
   --ssh-keys "$SSH_KEY_ID" \
   --wait
@@ -127,5 +127,11 @@ Releases are automated via GitHub Actions:
 
 1. [Renovate](renovate.json) updates `flake.lock` in a weekly PR
 2. Renovate merges the PR once CI passes
-3. `git tag -a vYYYYMMDD -m "..." && git push origin vYYYYMMDD`
-4. CI builds the image, imports it to DigitalOcean, tests fresh boot and upgrade from the previous release, then publishes the GitHub release.
+3. On the 1st of each month, the [release workflow](.github/workflows/draft-release.yml) builds the image, then tests a fresh boot and an upgrade from the previous release on live droplets
+4. If both tests pass, it publishes the GitHub release. It skips the month if the image has not changed, and opens an issue if the run fails
+
+To release at any other time, run `gh workflow run draft-release.yml`, which leaves a draft to review. To publish directly:
+
+```bash
+gh workflow run draft-release.yml -f draft=false
+```
