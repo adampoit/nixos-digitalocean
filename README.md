@@ -130,7 +130,7 @@ Releases are automated via GitHub Actions:
 3. On the 1st of each month, the [release workflow](.github/workflows/draft-release.yml) builds the image, then tests a fresh boot and an upgrade from the previous release on live droplets
 4. If both tests pass, it publishes the GitHub release. It skips the month if the image has not changed, and opens an issue if the run fails
 
-To release at any other time, run `npm run release`, which leaves a draft to review. To publish directly:
+To release at any other time, run `gh workflow run draft-release.yml`, which leaves a draft to review. To publish directly:
 
 ```bash
 gh workflow run draft-release.yml -f draft=false
