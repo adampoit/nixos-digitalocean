@@ -539,15 +539,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.resolve.outputs.target }}
-          fetch-depth: 0
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Generate release notes
-        run: npm run --silent changelog -- --to "$TARGET_REF" > RELEASE_NOTES.md
 
       - name: Download image artifact
         uses: actions/download-artifact@v4
@@ -570,7 +561,7 @@ jobs:
             --draft="$DRAFT" \
             --target "$TARGET_REF" \
             --title "$RELEASE_TAG" \
-            --notes-file RELEASE_NOTES.md \
+            --generate-notes \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.qcow2.gz \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.sha256
 
