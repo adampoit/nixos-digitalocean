@@ -125,7 +125,7 @@ MIT — see [LICENSE](LICENSE).
 
 Releases are automated via GitHub Actions:
 
-1. `nix flake update` bumps inputs (weekly PR via [update-flake.yml](.github/workflows/update-flake.yml))
-2. Merge the PR
+1. [Renovate](renovate.json) updates `flake.lock` in a weekly PR
+2. Renovate merges the PR once CI passes
 3. `git tag -a vYYYYMMDD -m "..." && git push origin vYYYYMMDD`
 4. CI builds the image, imports it to DigitalOcean, tests fresh boot and upgrade from the previous release, then publishes the GitHub release.
