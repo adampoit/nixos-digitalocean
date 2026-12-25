@@ -32,6 +32,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       target: ${{ steps.resolve.outputs.target }}
       should_release: ${{ steps.resolve.outputs.should_release }}
+      previous_tag: ${{ steps.resolve.outputs.previous_tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -41,6 +42,7 @@ jobs:
       - name: Resolve release
         id: resolve
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
           # Scheduled runs have no inputs
           INPUT_TO: ${{ inputs.to || 'HEAD' }}
@@ -48,9 +50,10 @@ jobs:
           tag="${INPUT_TAG:-v$(date -u +%Y%m%d)}"
           target="$(git rev-parse --verify "${INPUT_TO}^{commit}")"
 
+          previous="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName')"
+
           should_release=true
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-            previous="$(git describe --tags --abbrev=0 --match 'v*' "$target" 2>/dev/null || true)"
             if [ -n "$previous" ] && git diff --quiet "$previous" "$target" -- flake.lock flake.nix modules; then
               echo "No image changes since $previous; skipping release." | tee -a "$GITHUB_STEP_SUMMARY"
               should_release=false
@@ -66,6 +69,7 @@ jobs:
             printf 'tag=%s\n' "$tag"
             printf 'target=%s\n' "$target"
             printf 'should_release=%s\n' "$should_release"
+            printf 'previous_tag=%s\n' "$previous"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -196,7 +200,7 @@ jobs:
           DROPLET_NAME="nixos-test-${RELEASE_TAG}"
           doctl compute droplet create "$DROPLET_NAME" \
             --region sfo3 \
-            --size s-1vcpu-1gb \
+            --size s-1vcpu-1gb-amd \
             --image "$IMAGE_ID" \
             --ssh-keys "$SSH_KEY_ID" \
             --wait \
@@ -296,14 +300,13 @@ jobs:
           ref: ${{ needs.resolve.outputs.target }}
           fetch-depth: 0
 
-      - name: Find previous tag
+      - name: Find previous release
         id: prev_tag
+        env:
+          PREV_TAG: ${{ needs.resolve.outputs.previous_tag }}
         run: |
-          # Find the newest existing release tag older than the tag being drafted.
-          # The draft tag does not exist yet, so do not search relative to it in `git tag` output.
-          PREV_TAG=$(git tag --list 'v*' --sort=-v:refname | awk -v current="${RELEASE_TAG}" '$0 < current { print; exit }')
           if [ -z "$PREV_TAG" ]; then
-            echo "No previous tag found. Skipping upgrade test."
+            echo "No previous release found. Skipping upgrade test."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "Previous tag: $PREV_TAG"
@@ -373,7 +376,7 @@ jobs:
           DROPLET_NAME="nixos-upgrade-test-${RELEASE_TAG}"
           doctl compute droplet create "$DROPLET_NAME" \
             --region sfo3 \
-            --size s-1vcpu-1gb \
+            --size s-1vcpu-1gb-amd \
             --image "$IMAGE_ID" \
             --ssh-keys "$SSH_KEY_ID" \
             --wait \

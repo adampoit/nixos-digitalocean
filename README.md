@@ -37,7 +37,7 @@ IMAGE_ID=$(doctl compute image list-user --output json | \
 
 doctl compute droplet create my-nixos-droplet \
   --region sfo3 \
-  --size s-1vcpu-1gb \
+  --size s-1vcpu-1gb-amd \
   --image "$IMAGE_ID" \
   --ssh-keys "$SSH_KEY_ID" \
   --wait
