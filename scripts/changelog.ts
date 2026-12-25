@@ -1,67 +1,62 @@
 #!/usr/bin/env node --experimental-strip-types
 
-import { spawnSync } from 'node:child_process';
-import { existsSync, rmSync, readFileSync } from 'node:fs';
-import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
-const root = path.resolve(import.meta.dirname, '..');
-const file = path.join(root, 'UPCOMING_CHANGELOG.md');
+const imagePaths = ['flake.nix', 'modules'];
 
-const { values, positionals } = parseArgs({
-  args: process.argv.slice(2),
-  options: {
-    from: { type: 'string', short: 'f' },
-    to: { type: 'string', short: 't' },
-    model: {
-      type: 'string',
-      short: 'm',
-      default: process.env.OPENCODE_RELEASE_NOTES_MODEL ?? 'opencode-go/kimi-k2.6',
-    },
-    variant: { type: 'string', default: 'low' },
-    print: { type: 'boolean', default: false },
-    help: { type: 'boolean', short: 'h', default: false },
-  },
-  allowPositionals: true,
+function git(...args: string[]) {
+	return execFileSync('git', args, { encoding: 'utf8' }).trim();
+}
+
+function latestTag(to: string) {
+	try {
+		return git('describe', '--tags', '--abbrev=0', '--match', 'v*', to);
+	} catch {
+		return undefined;
+	}
+}
+
+function nixpkgsVersion(revision: string) {
+	const lock = JSON.parse(git('show', `${revision}:flake.lock`));
+	const { locked, original } = lock.nodes[lock.nodes.root.inputs.nixpkgs];
+	const date = new Date(locked.lastModified * 1000).toISOString().slice(0, 10);
+	return { rev: locked.rev as string, label: `${original.ref} ${locked.rev.slice(0, 12)} (${date})` };
+}
+
+const { values } = parseArgs({
+	options: {
+		from: { type: 'string', short: 'f' },
+		to: { type: 'string', short: 't', default: 'HEAD' },
+		help: { type: 'boolean', short: 'h', default: false },
+	},
 });
 
 if (values.help) {
-  console.log(`
-Usage: node --experimental-strip-types scripts/changelog.ts [options]
+	console.log(`Usage: npm run --silent changelog -- [options]
 
-Generates UPCOMING_CHANGELOG.md by running the opencode changelog command.
+Prints release notes for changes that affect the image.
 
 Options:
-  -f, --from <ref>    Starting ref (default: latest tag, if any)
-  -t, --to <ref>      Ending ref (default: HEAD)
-  -m, --model <model> OpenCode model (default: opencode-go/kimi-k2.6)
-      --variant <name> Thinking variant for opencode run (default: low)
-      --print          Print UPCOMING_CHANGELOG.md after success
-  -h, --help          Show this help message
-`);
-  process.exit(0);
+  -f, --from <ref>  Starting ref (default: latest tag before --to, if any)
+  -t, --to <ref>    Ending ref (default: HEAD)
+  -h, --help        Show this help message`);
+	process.exit(0);
 }
 
-const args = [...positionals];
-if (values.from) args.push('--from', values.from);
-if (values.to) args.push('--to', values.to);
+const to = values.to;
+const from = values.from ?? latestTag(to);
+const entries: string[] = [];
 
-rmSync(file, { force: true });
-
-const result = spawnSync(
-  'opencode',
-  ['run', '--model', values.model!, '--variant', values.variant ?? 'low', '--command', 'changelog', '--', ...args],
-  {
-    cwd: root,
-    stdio: 'inherit',
-  },
-);
-
-if (result.status !== 0) process.exit(result.status ?? 1);
-
-if (!existsSync(file)) {
-  console.error(`Expected ${file} to be created by the opencode changelog command.`);
-  process.exit(1);
+const current = nixpkgsVersion(to);
+const previous = from ? nixpkgsVersion(from) : undefined;
+if (!previous) {
+	entries.push(`- nixpkgs: ${current.label}`);
+} else if (previous.rev !== current.rev) {
+	entries.push(`- Updated nixpkgs from ${previous.label} to ${current.label}`);
 }
 
-if (values.print) process.stdout.write(readFileSync(file, 'utf8'));
+const commits = git('log', '--format=- %s (%h)', from ? `${from}..${to}` : to, '--', ...imagePaths);
+if (commits) entries.push(commits);
+
+console.log(`## Changes\n\n${entries.join('\n') || 'No notable changes.'}`);

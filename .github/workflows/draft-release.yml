@@ -546,17 +546,8 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install OpenCode
-        run: npm install -g opencode-ai
-
       - name: Generate release notes
-        env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          if ! timeout 10m npm run changelog -- --to "$TARGET_REF"; then
-            echo "::warning::Generating release notes failed; using the raw changelog"
-            npm run --silent changelog:raw -- --to "$TARGET_REF" > UPCOMING_CHANGELOG.md
-          fi
+        run: npm run --silent changelog -- --to "$TARGET_REF" > RELEASE_NOTES.md
 
       - name: Download image artifact
         uses: actions/download-artifact@v4
@@ -579,7 +570,7 @@ jobs:
             --draft="$DRAFT" \
             --target "$TARGET_REF" \
             --title "$RELEASE_TAG" \
-            --notes-file UPCOMING_CHANGELOG.md \
+            --notes-file RELEASE_NOTES.md \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.qcow2.gz \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.sha256
 
