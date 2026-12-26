@@ -153,7 +153,7 @@ jobs:
 
       - name: Upload SSH key to DigitalOcean
         run: |
-          KEY_NAME="gh-actions-test-$(date +%s)"
+          KEY_NAME="gh-actions-test-${GITHUB_RUN_ID}-$(date +%s)"
           doctl compute ssh-key create "$KEY_NAME" \
             --public-key "$(cat /tmp/do_test_key.pub)" \
             --format ID \
@@ -197,7 +197,7 @@ jobs:
 
       - name: Create test droplet
         run: |
-          DROPLET_NAME="nixos-test-${RELEASE_TAG}"
+          DROPLET_NAME="nixos-test-${RELEASE_TAG}-${GITHUB_RUN_ID}"
           doctl compute droplet create "$DROPLET_NAME" \
             --region sfo3 \
             --size s-1vcpu-1gb-amd \
@@ -332,7 +332,7 @@ jobs:
       - name: Upload SSH key to DigitalOcean
         if: steps.prev_tag.outputs.skip == 'false'
         run: |
-          KEY_NAME="gh-actions-test-$(date +%s)"
+          KEY_NAME="gh-actions-test-${GITHUB_RUN_ID}-$(date +%s)"
           doctl compute ssh-key create "$KEY_NAME" \
             --public-key "$(cat /tmp/do_test_key.pub)" \
             --format ID \
@@ -373,7 +373,7 @@ jobs:
       - name: Create test droplet from old image
         if: steps.prev_tag.outputs.skip == 'false'
         run: |
-          DROPLET_NAME="nixos-upgrade-test-${RELEASE_TAG}"
+          DROPLET_NAME="nixos-upgrade-test-${RELEASE_TAG}-${GITHUB_RUN_ID}"
           doctl compute droplet create "$DROPLET_NAME" \
             --region sfo3 \
             --size s-1vcpu-1gb-amd \
@@ -568,7 +568,7 @@ jobs:
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.qcow2.gz \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.sha256
 
-  cleanup-images:
+  cleanup:
     needs: [test-fresh-boot, test-upgrade]
     if: always()
     runs-on: ubuntu-latest
@@ -578,29 +578,48 @@ jobs:
         with:
           token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
 
-      # Only test images end in a run ID; images imported by hand may be in use.
-      # Other runs' images are left for a day in case those runs are still going.
-      - name: Delete leftover test images
+      # Only test resources have a run ID in their name; anything else may be in use.
+      # Other runs' resources are left for a day in case those runs are still going.
+      - name: Delete leftover test resources
         run: |
-          images="$(doctl compute image list-user --output json)"
-          leftovers="$(jq -r --arg run "$GITHUB_RUN_ID" '
-            .[]
-            | select(.type == "custom")
-            | select(.name | test("^nixos-do-base-.+-[0-9]{10,}$"))
-            | select((.name | endswith("-" + $run)) or (.created_at | fromdateiso8601) < (now - 86400))
-            | "\(.id) \(.name)"
-          ' <<< "$images")"
-
           failed=0
-          while read -r id name; do
-            [ -n "$id" ] || continue
-            echo "Deleting $name ($id)"
-            doctl compute image delete "$id" --force || failed=1
-          done <<< "$leftovers"
+
+          delete_leftovers() {
+            local kind="$1" list="$2" filter="$3" resources leftovers id name
+            if ! resources="$(doctl compute "$kind" "$list" --output json)" ||
+              ! leftovers="$(jq -r --arg run "$GITHUB_RUN_ID" "
+                def old: . < (now - 86400);
+                .[] | select($filter) | \"\\(.id) \\(.name)\"
+              " <<< "$resources")"; then
+              echo "::error::Could not list leftover $kind resources"
+              failed=1
+              return
+            fi
+            while read -r id name; do
+              [ -n "$id" ] || continue
+              echo "Deleting $kind $name ($id)"
+              doctl compute "$kind" delete "$id" --force || failed=1
+            done <<< "$leftovers"
+          }
+
+          # shellcheck disable=SC2016
+          {
+            delete_leftovers droplet list '
+              (.name | test("^nixos-(upgrade-)?test-.+-[0-9]{10,}$"))
+              and ((.name | endswith("-" + $run)) or (.created_at | fromdateiso8601 | old))'
+            delete_leftovers image list-user '
+              .type == "custom"
+              and (.name | test("^nixos-do-base-.+-[0-9]{10,}$"))
+              and ((.name | endswith("-" + $run)) or (.created_at | fromdateiso8601 | old))'
+            # SSH keys have no creation date, so their names end in a timestamp
+            delete_leftovers ssh-key list '
+              (.name | test("^gh-actions-test-[0-9]{10,}-[0-9]{10}$"))
+              and ((.name | startswith("gh-actions-test-" + $run + "-")) or (.name | split("-") | last | tonumber | old))'
+          }
           exit "$failed"
 
   notify-failure:
-    needs: [resolve, build, test-fresh-boot, test-upgrade, release, cleanup-images]
+    needs: [resolve, build, test-fresh-boot, test-upgrade, release, cleanup]
     if: (failure() || cancelled()) && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
