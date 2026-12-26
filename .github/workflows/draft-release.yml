@@ -153,7 +153,7 @@ jobs:
 
       - name: Upload SSH key to DigitalOcean
         run: |
-          KEY_NAME="gh-actions-test-$(date +%s)"
+          KEY_NAME="gh-actions-test-${GITHUB_RUN_ID}-$(date +%s)"
           doctl compute ssh-key create "$KEY_NAME" \
             --public-key "$(cat /tmp/do_test_key.pub)" \
             --format ID \
@@ -197,7 +197,7 @@ jobs:
 
       - name: Create test droplet
         run: |
-          DROPLET_NAME="nixos-test-${RELEASE_TAG}"
+          DROPLET_NAME="nixos-test-${RELEASE_TAG}-${GITHUB_RUN_ID}"
           doctl compute droplet create "$DROPLET_NAME" \
             --region sfo3 \
             --size s-1vcpu-1gb-amd \
@@ -332,7 +332,7 @@ jobs:
       - name: Upload SSH key to DigitalOcean
         if: steps.prev_tag.outputs.skip == 'false'
         run: |
-          KEY_NAME="gh-actions-test-$(date +%s)"
+          KEY_NAME="gh-actions-test-${GITHUB_RUN_ID}-$(date +%s)"
           doctl compute ssh-key create "$KEY_NAME" \
             --public-key "$(cat /tmp/do_test_key.pub)" \
             --format ID \
@@ -373,7 +373,7 @@ jobs:
       - name: Create test droplet from old image
         if: steps.prev_tag.outputs.skip == 'false'
         run: |
-          DROPLET_NAME="nixos-upgrade-test-${RELEASE_TAG}"
+          DROPLET_NAME="nixos-upgrade-test-${RELEASE_TAG}-${GITHUB_RUN_ID}"
           doctl compute droplet create "$DROPLET_NAME" \
             --region sfo3 \
             --size s-1vcpu-1gb-amd \
@@ -568,8 +568,64 @@ jobs:
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.qcow2.gz \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.sha256
 
+  cleanup:
+    needs: [test-fresh-boot, test-upgrade]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install doctl
+        uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+
+      # Only test resources have a run ID in their name; anything else may be in use.
+      # Other runs' resources are left for a day in case those runs are still going.
+      - name: Delete leftover test resources
+        run: |
+          delete_leftovers() {
+            local kind="$1" list="$2" filter="$3" resources leftovers id name
+            if ! resources="$(doctl compute "$kind" "$list" --output json)" ||
+              ! leftovers="$(jq -r --arg run "$GITHUB_RUN_ID" "
+                def old: . < (now - 86400);
+                .[] | select($filter) | \"\\(.id) \\(.name)\"
+              " <<< "$resources")"; then
+              echo "Could not list leftover $kind resources"
+              clean=false
+              return
+            fi
+            while read -r id name; do
+              [ -n "$id" ] || continue
+              echo "Deleting $kind $name ($id)"
+              doctl compute "$kind" delete "$id" --force || true
+              clean=false
+            done <<< "$leftovers"
+          }
+
+          # shellcheck disable=SC2016
+          for _ in 1 2 3 4 5; do
+            clean=true
+            delete_leftovers droplet list '
+              (.name | test("^nixos-(upgrade-)?test-.+-[0-9]{11,}$"))
+              and ((.name | endswith("-" + $run)) or (.created_at | fromdateiso8601 | old))'
+            delete_leftovers image list-user '
+              .type == "custom"
+              and (.name | test("^nixos-do-base-.+-[0-9]{11,}$"))
+              and ((.name | endswith("-" + $run)) or (.created_at | fromdateiso8601 | old))'
+            # SSH keys have no creation date, so their names end in a timestamp
+            delete_leftovers ssh-key list '
+              (.name | test("^gh-actions-test-[0-9]{11,}-[0-9]{10}$"))
+              and ((.name | startswith("gh-actions-test-" + $run + "-")) or (.name | split("-") | last | tonumber | old))'
+            if [ "$clean" = true ]; then
+              exit 0
+            fi
+            # Deletion is asynchronous, so check again until nothing is left
+            sleep 30
+          done
+          echo "::error::Some test resources could not be deleted"
+          exit 1
+
   notify-failure:
-    needs: [resolve, build, test-fresh-boot, test-upgrade, release]
+    needs: [resolve, build, test-fresh-boot, test-upgrade, release, cleanup]
     if: (failure() || cancelled()) && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -581,7 +637,7 @@ jobs:
       - name: Report failed release
         run: |
           title="Scheduled release failed"
-          body="The scheduled release did not complete: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The scheduled release run failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           issue="$(gh issue list --state open --limit 200 --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
           if [ -n "$issue" ]; then
