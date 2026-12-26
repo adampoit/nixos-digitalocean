@@ -582,8 +582,6 @@ jobs:
       # Other runs' resources are left for a day in case those runs are still going.
       - name: Delete leftover test resources
         run: |
-          failed=0
-
           delete_leftovers() {
             local kind="$1" list="$2" filter="$3" resources leftovers id name
             if ! resources="$(doctl compute "$kind" "$list" --output json)" ||
@@ -591,32 +589,40 @@ jobs:
                 def old: . < (now - 86400);
                 .[] | select($filter) | \"\\(.id) \\(.name)\"
               " <<< "$resources")"; then
-              echo "::error::Could not list leftover $kind resources"
-              failed=1
+              echo "Could not list leftover $kind resources"
+              clean=false
               return
             fi
             while read -r id name; do
               [ -n "$id" ] || continue
               echo "Deleting $kind $name ($id)"
-              doctl compute "$kind" delete "$id" --force || failed=1
+              doctl compute "$kind" delete "$id" --force || true
+              clean=false
             done <<< "$leftovers"
           }
 
           # shellcheck disable=SC2016
-          {
+          for _ in 1 2 3 4 5; do
+            clean=true
             delete_leftovers droplet list '
-              (.name | test("^nixos-(upgrade-)?test-.+-[0-9]{10,}$"))
+              (.name | test("^nixos-(upgrade-)?test-.+-[0-9]{11,}$"))
               and ((.name | endswith("-" + $run)) or (.created_at | fromdateiso8601 | old))'
             delete_leftovers image list-user '
               .type == "custom"
-              and (.name | test("^nixos-do-base-.+-[0-9]{10,}$"))
+              and (.name | test("^nixos-do-base-.+-[0-9]{11,}$"))
               and ((.name | endswith("-" + $run)) or (.created_at | fromdateiso8601 | old))'
             # SSH keys have no creation date, so their names end in a timestamp
             delete_leftovers ssh-key list '
-              (.name | test("^gh-actions-test-[0-9]{10,}-[0-9]{10}$"))
+              (.name | test("^gh-actions-test-[0-9]{11,}-[0-9]{10}$"))
               and ((.name | startswith("gh-actions-test-" + $run + "-")) or (.name | split("-") | last | tonumber | old))'
-          }
-          exit "$failed"
+            if [ "$clean" = true ]; then
+              exit 0
+            fi
+            # Deletion is asynchronous, so check again until nothing is left
+            sleep 30
+          done
+          echo "::error::Some test resources could not be deleted"
+          exit 1
 
   notify-failure:
     needs: [resolve, build, test-fresh-boot, test-upgrade, release, cleanup]
