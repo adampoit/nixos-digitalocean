@@ -11,7 +11,7 @@ Pre-built images are published on the [Releases page](../../releases). Each rele
 ### 1. Import the image
 
 ```bash
-RELEASE="v20260504"
+RELEASE="$(curl -fsSL https://api.github.com/repos/adampoit/nixos-digitalocean/releases/latest | jq -r .tag_name)"
 IMAGE_URL="https://github.com/adampoit/nixos-digitalocean/releases/download/${RELEASE}/nixos-digitalocean-base-${RELEASE}.qcow2.gz"
 
 doctl compute image create "nixos-do-base-${RELEASE}" \

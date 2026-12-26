@@ -568,8 +568,39 @@ jobs:
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.qcow2.gz \
             artifacts/nixos-digitalocean-base-${RELEASE_TAG}.sha256
 
+  cleanup-images:
+    needs: [test-fresh-boot, test-upgrade]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install doctl
+        uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+
+      # Only test images end in a run ID; images imported by hand may be in use.
+      # Other runs' images are left for a day in case those runs are still going.
+      - name: Delete leftover test images
+        run: |
+          images="$(doctl compute image list-user --output json)"
+          leftovers="$(jq -r --arg run "$GITHUB_RUN_ID" '
+            .[]
+            | select(.type == "custom")
+            | select(.name | test("^nixos-do-base-.+-[0-9]{10,}$"))
+            | select((.name | endswith("-" + $run)) or (.created_at | fromdateiso8601) < (now - 86400))
+            | "\(.id) \(.name)"
+          ' <<< "$images")"
+
+          failed=0
+          while read -r id name; do
+            [ -n "$id" ] || continue
+            echo "Deleting $name ($id)"
+            doctl compute image delete "$id" --force || failed=1
+          done <<< "$leftovers"
+          exit "$failed"
+
   notify-failure:
-    needs: [resolve, build, test-fresh-boot, test-upgrade, release]
+    needs: [resolve, build, test-fresh-boot, test-upgrade, release, cleanup-images]
     if: (failure() || cancelled()) && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -581,7 +612,7 @@ jobs:
       - name: Report failed release
         run: |
           title="Scheduled release failed"
-          body="The scheduled release did not complete: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The scheduled release run failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           issue="$(gh issue list --state open --limit 200 --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
           if [ -n "$issue" ]; then
