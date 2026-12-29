@@ -35,7 +35,7 @@ jobs:
       previous_tag: ${{ steps.resolve.outputs.previous_tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -80,7 +80,7 @@ jobs:
       RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.target }}
 
@@ -110,7 +110,7 @@ jobs:
       RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.target }}
 
@@ -295,7 +295,7 @@ jobs:
       RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.target }}
           fetch-depth: 0
@@ -539,7 +539,7 @@ jobs:
       TARGET_REF: ${{ needs.resolve.outputs.target }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.target }}
 
